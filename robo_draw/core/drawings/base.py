@@ -1,4 +1,4 @@
-"""Wspólny interfejs źródła kresek."""
+"""Shared interface for a stroke source."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 class Drawing(ABC):
-    """Zamienia plik na ścieżki pisaka. Jednostką są milimetry układu rysunku."""
+    """Turn a file into pen paths. Units are millimetres in the drawing frame."""
 
     @abstractmethod
     def load(self, path: Path) -> list:

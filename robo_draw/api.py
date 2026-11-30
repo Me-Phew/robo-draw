@@ -56,7 +56,7 @@ _logger = None
 
 def _require_drawing_file(filename: str | None) -> None:
     if not filename:
-        raise HTTPException(status_code=400, detail="Plik musi być SVG, PNG albo JPG.")
+        raise HTTPException(status_code=400, detail="The file must be SVG, PNG, or JPG.")
     try:
         drawing_for(Path(filename))
     except ValueError as exc:
@@ -81,7 +81,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="RoboDraw API",
-    description="API do zdalnego wysyłania plików SVG i sterowania robotem rysującym",
+    description="API for sending drawing files and controlling the drawing robot",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -89,7 +89,7 @@ app = FastAPI(
 
 @app.get("/status", response_model=StatusResponse)
 async def get_status():
-    """Pobierz aktualny status robota."""
+    """Get the current robot status."""
     return StatusResponse(
         status=_status,
         message=_status_message,
@@ -103,7 +103,7 @@ async def connect_robot(
     run_on_robot: bool = Form(default=False),
     force_robot: bool = Form(default=False),
 ):
-    """Połącz się z robotem."""
+    """Connect to the robot."""
     global _drawer, _status, _status_message
 
     with _lock:
@@ -163,7 +163,7 @@ def _draw_task(svg_path: Path, draw_options: DrawOptions):
 @app.post("/draw", response_model=DrawResponse)
 async def draw_svg(
     background_tasks: BackgroundTasks,
-    svg_file: UploadFile = File(..., description="Plik SVG do narysowania"),
+    svg_file: UploadFile = File(..., description="SVG, PNG, or JPG file to draw"),
     frame_item_name: str = Form(default="Drawing Frame"),
     tool_item_name: str = Form(default="Drawing Tool"),
     use_visual_simulation: bool = Form(default=False),
@@ -174,9 +174,9 @@ async def draw_svg(
     resolution: float = Form(default=1.0),
 ):
     """
-    Prześlij plik SVG i rozpocznij rysowanie.
-    
-    Rysowanie odbywa się w tle, można sprawdzić status przez GET /status.
+    Upload a drawing file and start drawing.
+
+    Drawing runs in the background. Check progress with GET /status.
     """
     global _status
 
@@ -236,7 +236,7 @@ async def draw_svg(
 
 @app.post("/draw/sync", response_model=DrawResponse)
 async def draw_svg_sync(
-    svg_file: UploadFile = File(..., description="Plik SVG do narysowania"),
+    svg_file: UploadFile = File(..., description="SVG, PNG, or JPG file to draw"),
     frame_item_name: str = Form(default="Drawing Frame"),
     tool_item_name: str = Form(default="Drawing Tool"),
     use_visual_simulation: bool = Form(default=False),
@@ -247,9 +247,9 @@ async def draw_svg_sync(
     resolution: float = Form(default=1.0),
 ):
     """
-    Prześlij plik SVG i rysuj synchronicznie (czekaj na zakończenie).
-    
-    UWAGA: To żądanie może trwać długo w zależności od złożoności SVG.
+    Upload a drawing file and draw synchronously (wait until it finishes).
+
+    This request can take a long time, depending on the file.
     """
     global _status, _status_message, _current_file
 
@@ -333,7 +333,7 @@ async def draw_svg_sync(
 
 @app.post("/stop")
 async def stop_robot():
-    """Zatrzymaj robota (jeśli możliwe)."""
+    """Stop the robot, if possible."""
     # Note: RoboDK doesn't have a simple "stop" command that works mid-movement
     # This is a placeholder for potential future implementation
     if _drawer is None:
@@ -344,7 +344,7 @@ async def stop_robot():
 
 @app.post("/home")
 async def go_home():
-    """Wyślij robota do pozycji domowej."""
+    """Send the robot to the home position."""
     global _status, _status_message
 
     if _drawer is None:
@@ -372,7 +372,7 @@ async def go_home():
 
 
 def run_server(host: str = "0.0.0.0", port: int = 8000):
-    """Uruchom serwer API."""
+    """Start the API server."""
     uvicorn.run(app, host=host, port=port)
 
 

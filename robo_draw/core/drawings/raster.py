@@ -1,4 +1,4 @@
-"""Obrys ciemnego rysunku z PNG albo JPG."""
+"""Outline of a dark drawing from PNG or JPG."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import svgpathtools
 
 from .base import Drawing
 
-# Dłuższy bok przy skali 1, zanim --setup wpasuje rysunek w kartkę.
+# Long side at scale 1, before --setup fits the drawing onto the sheet.
 LONG_SIDE_MM = 200.0
 MAX_SIDE_PX = 700
 
@@ -20,7 +20,7 @@ class RasterDrawing(Drawing):
         self._max_side_px = max_side_px
 
     def load(self, path: Path) -> list:
-        """Zamienia ciemny tusz na zamknięte obrysy. Jasne tło zostaje puste."""
+        """Turn dark ink into closed outlines. The light background stays blank."""
         gray = _load_gray(path)
         height, width = gray.shape[:2]
         long_side = max(height, width)
@@ -53,8 +53,8 @@ class RasterDrawing(Drawing):
                 paths.append(svgpathtools.Path(*segments))
         if not paths:
             raise ValueError(
-                f"W {path.name} nie ma ciemnego rysunku na jasnym tle. "
-                "Zdjęcie z dużą ilością szarości zamienia się w plamę, a nie w kreskę."
+                f"{path.name} has no dark drawing on a light background. "
+                "A photo full of grey becomes a blob, not a pen stroke."
             )
 
         height, width = gray.shape[:2]
@@ -65,7 +65,7 @@ class RasterDrawing(Drawing):
 def _load_gray(path: Path) -> np.ndarray:
     image = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     if image is None:
-        raise ValueError(f"Nie da się odczytać obrazu {path}.")
+        raise ValueError(f"Could not read image {path}.")
     if image.ndim == 2:
         return image
     if image.shape[2] == 4:

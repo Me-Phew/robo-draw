@@ -11,7 +11,7 @@ app = typer.Typer(help="RoboDraw - SVG drawing application for robots")
 
 @app.command()
 def draw(
-    svg_path: Path = typer.Option(..., help="Plik SVG, PNG albo JPG do narysowania"),
+    svg_path: Path = typer.Option(..., help="SVG, PNG, or JPG file to draw"),
     run_on_robot: bool = typer.Option(False, help="Whether to run the drawing on the robot"),
     force_robot: bool = typer.Option(False, help="Whether to force runnning on the robot"),
     robot_name: str = typer.Option("Hanwha HCR-3A", help="Name of the robot in RoboDK"),
@@ -26,12 +26,12 @@ def draw(
         10, help="How high the pen lifts above the sheet, in mm. Positive Z of the drawing frame."
     ),
     scale: float | None = typer.Option(
-        None, help="Skala rysunku. Bez tej opcji i z --setup skala dopasowuje rysunek do kartki."
+        None, help="Drawing scale. Omit this with --setup to fit the drawing to the sheet."
     ),
     resolution: float = typer.Option(1.0, help="Resolution in mm per point"),
-    setup: Path | None = typer.Option(None, help="JSON z setupu kartki i pisaka"),
+    setup: Path | None = typer.Option(None, help="JSON from the sheet and pen setup"),
 ):
-    """Rysuj plik SVG, PNG albo JPG."""
+    """Draw an SVG, PNG, or JPG file."""
     settings: RoboDrawerSettings = RoboDrawerSettings(_env_file=".env", _env_file_encoding="utf-8")
 
     logger = LoggerFactory(log_files_prefix="RoboDraw").get_logger(__name__, level=settings.LOG_LEVEL)
@@ -79,20 +79,20 @@ def draw(
 
 @app.command()
 def setup(
-    output: Path = typer.Option(Path("sheet.json"), help="Gdzie zapisać JSON"),
+    output: Path = typer.Option(Path("sheet.json"), help="Where to write the JSON"),
     robot_name: str = typer.Option("Hanwha HCR-3A", help="Name of the robot in RoboDK"),
     frame_item_name: str = typer.Option("Drawing Frame", help="Name of the reference frame"),
     tool_item_name: str = typer.Option("Drawing Tool", help="Name of the pen tool"),
     approach_dist: int = typer.Option(10, help="Pen lift above the sheet, in mm"),
-    apply: bool = typer.Option(False, help="Wstaw istniejący JSON do stacji, bez uczenia"),
+    apply: bool = typer.Option(False, help="Put an existing JSON into the station, without teaching"),
 ):
-    """Naucz róg kartki i kierunki X/Y, albo wstaw zapisany JSON do RoboDK."""
+    """Teach the sheet corner and the X/Y directions, or load a saved JSON into RoboDK."""
     settings: RoboDrawerSettings = RoboDrawerSettings(_env_file=".env", _env_file_encoding="utf-8")
     drawer = RoboDrawer(settings)
     drawer.connect_robot(False, robot_name, False)
     if apply:
         drawer.apply_sheet(load_sheet(output))
-        print(f"Wstawiono {output} do stacji.")
+        print(f"Loaded {output} into the station.")
         return
     drawer.teach_sheet(output, frame_item_name, tool_item_name, approach_dist)
 

@@ -6,7 +6,7 @@ from robo_draw.core.planner import plan_drawing
 
 
 def _circle_path(radius: float, center: complex = 0j) -> svgpathtools.Path:
-    """Pełne koło z czterech łuków, tak jak typowa emotka."""
+    """A full circle made of four arcs, the way a typical emoji is built."""
     arcs = []
     for i in range(4):
         a0 = i * math.pi / 2

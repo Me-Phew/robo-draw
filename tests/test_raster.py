@@ -36,7 +36,7 @@ def test_jpeg_line_and_rejected_suffix():
     except ValueError as exc:
         assert "JPG" in str(exc)
     else:
-        raise AssertionError("zły sufiks powinien paść")
+        raise AssertionError("a bad suffix should fail")
 
 
 def test_svg_splits_a_gap():

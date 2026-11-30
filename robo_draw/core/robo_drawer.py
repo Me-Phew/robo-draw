@@ -33,9 +33,9 @@ class RoboDrawer:
             self.__class__.__name__, level=self._settings.LOG_LEVEL
         )
 
-        # cache wyników SolveIK aby unikać powtarzających się, kosztownych wywołań
+        # Cache SolveIK results to avoid repeated expensive calls.
         self._ik_cache: dict[str, list[float]] = {}
-        # zbiór póz dla których już raz zalogowano brak rozwiązania (ograniczenie spamu)
+        # Poses that already logged a missing IK solution, to limit warning spam.
         self._ik_failure_logged: set[str] = set()
 
         self._logger.debug(f"RoboDrawer initialized with settings: {self._settings}")
@@ -87,17 +87,17 @@ class RoboDrawer:
         self._logger.info("Set RoboDK to run on robot mode.")
 
     def teach_sheet(self, output, frame_name: str, tool_name: str, approach_dist: int) -> None:
-        """Trzy dotknięcia pisakiem: róg kartki, plus X, plus Y. Zapisuje JSON i układy w RoboDK."""
+        """Three pen touches: sheet corner, plus X, plus Y. Writes JSON and the RoboDK frames."""
         tool = self._ensure_tool(tool_name)
         self._robot.setTool(tool)
-        print("Aktywna końcówka to czubek pisaka. Dojazd rób tym czubkiem.")
-        origin = self._teach_point("1/3  Róg kartki, początek XY. Przesuń robota i naciśnij Enter.")
+        print("The active tip is the pen point. Jog with that tip.")
+        origin = self._teach_point("1/3  Sheet corner, XY origin. Move the robot and press Enter.")
         x_point = self._teach_point(
-            "2/3  Koniec dolnej krawędzi, to jest szerokość kartki. Przesuń robota i naciśnij Enter.",
+            "2/3  End of the bottom edge. This is the sheet width. Move the robot and press Enter.",
             (origin,),
         )
         y_point = self._teach_point(
-            "3/3  Koniec lewej krawędzi, to jest wysokość kartki. Przesuń robota i naciśnij Enter.",
+            "3/3  End of the left edge. This is the sheet height. Move the robot and press Enter.",
             (origin, x_point),
         )
 
@@ -126,10 +126,10 @@ class RoboDrawer:
             "y_sign": y_sign,
         }
         save_sheet(output, sheet)
-        print(f"Kartka {width:.1f} x {height:.1f} mm. Układ {frame_name} i pisak {tool_name} zapisane w {output}")
+        print(f"Sheet {width:.1f} x {height:.1f} mm. Frame {frame_name} and pen {tool_name} saved to {output}")
 
     def apply_sheet(self, sheet: dict) -> None:
-        """Wstaw zapisany układ kartki i końcówkę pisaka do otwartej stacji."""
+        """Put the saved sheet frame and pen tip into the open station."""
         frame = self._ensure_frame(sheet["frame_item_name"])
         frame.setPoseAbs(rows_to_pose(sheet["frame_pose"]))
         tool = self._ensure_tool(sheet["tool_item_name"])
@@ -137,7 +137,7 @@ class RoboDrawer:
         self._robot.setTool(tool)
         self._robot.setPoseFrame(frame)
         self._logger.info(
-            f"Wczytano setup: układ {sheet['frame_item_name']}, pisak {sheet['tool_item_name']}."
+            f"Loaded setup: frame {sheet['frame_item_name']}, pen {sheet['tool_item_name']}."
         )
 
     def _teach_point(
@@ -149,13 +149,13 @@ class RoboDrawer:
             input(prompt + " ")
             point = self._tcp_in_station()
             if any(_distance_mm(point, earlier) < 1.0 for earlier in blocked):
-                print("   To ten sam punkt. Przesuń robota w symulatorze i naciśnij Enter jeszcze raz.")
+                print("   That is the same point. Move the robot in the simulator and press Enter again.")
                 continue
             print(f"   {point[0]:.1f}, {point[1]:.1f}, {point[2]:.1f} mm")
             return point
 
     def _tcp_in_station(self) -> tuple[float, float, float]:
-        """Czubek aktywnego narzędzia w układzie stacji. PoseAbs robota to tylko baza."""
+        """Active tool tip in the station frame. PoseAbs of a robot is only its base."""
         pose = self._robot.PoseAbs() * self._robot.PoseFrame() * self._robot.Pose()
         return (float(pose[0, 3]), float(pose[1, 3]), float(pose[2, 3]))
 
@@ -181,7 +181,7 @@ class RoboDrawer:
         drawing = drawing_for(draw_options.svg_path)
         self._logger.info(f"Starting drawing process for: {draw_options.svg_path} ({type(drawing).__name__})")
         paths = drawing.load(draw_options.svg_path)
-        self._logger.info(f"Wczytano {len(paths)} kresek.")
+        self._logger.info(f"Loaded {len(paths)} strokes.")
         scale = draw_options.scale
         margin = 0.0
         y_sign = 1.0
@@ -194,8 +194,8 @@ class RoboDrawer:
             )
             y_sign = draw_options.sheet_y_sign
             self._logger.info(
-                f"Kartka {draw_options.sheet_width_mm:.1f} x {draw_options.sheet_height_mm:.1f} mm, "
-                f"rysunek {svg_w:.1f} x {svg_h:.1f}, skala {scale:.4f}."
+                f"Sheet {draw_options.sheet_width_mm:.1f} x {draw_options.sheet_height_mm:.1f} mm, "
+                f"drawing {svg_w:.1f} x {svg_h:.1f}, scale {scale:.4f}."
             )
 
         self._logger.info("Planning motions...")
@@ -267,7 +267,7 @@ class RoboDrawer:
         margin: float = 0.0,
         y_sign: float = 1.0,
     ) -> None:
-        """Wykonaj plan: nad kartką MoveL na stałej wysokości, na papierze MoveL albo MoveC."""
+        """Run the plan: MoveL at a constant height above the sheet, MoveL or MoveC on the paper."""
         self._robot.setPoseFrame(self._frame)
         orient_tool = robomath.rotx(180 * robomath.pi / 180)
         if scale is None:
@@ -279,7 +279,7 @@ class RoboDrawer:
         pen_down = False
         last_xy = None
         fast = None
-        # Dodatnie Z układu kartki jest nad papierem. Starsze -10 wjeżdżało w kartkę.
+        # Positive Z of the sheet frame is above the paper. The old -10 drove the pen into the sheet.
         clearance = abs(float(draw_options.approach_dist))
 
         def pace(travel: bool) -> None:
@@ -359,7 +359,7 @@ class RoboDrawer:
 
     def _solve_ik_stable(self, pose, last_joints: list[float], frame_pose, max_attempts: int = 5) -> list[float]:
         """
-        Stabilne rozwiązanie IK z cache, rozszerzonym zestawem przybliżeń i ograniczeniem warningów.
+        Stable IK solution with a cache, extra seeds, and limited warnings.
         """
         try:
             pose_key = str(pose)
@@ -424,7 +424,7 @@ class RoboDrawer:
             return last_joints
 
     def _is_solution_valid(self, joints: list[float]) -> bool:
-        """Sprawdza czy rozwiązanie IK jest w dopuszczalnych granicach i realistyczne."""
+        """Check that an IK solution is inside the joint limits and looks realistic."""
         joint_limits = [
             (-170, 170),
             (-180, 180),
@@ -448,7 +448,7 @@ class RoboDrawer:
         return True
 
     def _joint_distance(self, joints1: list[float], joints2: list[float]) -> float:
-        """Oblicza 'odległość' między konfiguracjami jointów, uwzględnia okresowość 360°. Wersja numpy."""
+        """Distance between joint configurations, with 360 degree wrap. NumPy version."""
         try:
             a = np.asarray(joints1, dtype=float)
             b = np.asarray(joints2, dtype=float)
@@ -461,7 +461,7 @@ class RoboDrawer:
             return float("inf")
 
     def _go_home(self) -> None:
-        """Przejście do pozycji domowej (bezpieczne MoveJ z obsługą wyjątków)."""
+        """Move to the home pose (MoveJ with exception handling)."""
         custom_home = [0, -70, -95, -104, 90, -20]
         self._logger.debug(f"Moving to custom home position: {custom_home}")
         try:

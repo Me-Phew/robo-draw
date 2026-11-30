@@ -19,7 +19,7 @@ class DrawOptions(BaseModel):
     scale: float
     resolution: float
 
-    # Prostokąt kartki z pliku setup. Puste pola znaczą: rysuj w skali `scale`, bez dopasowania.
+    # Sheet rectangle from the setup file. Empty fields mean: draw at `scale`, without fitting.
     sheet_width_mm: float | None = None
     sheet_height_mm: float | None = None
     sheet_y_sign: float = 1.0

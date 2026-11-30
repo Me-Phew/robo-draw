@@ -1,4 +1,4 @@
-"""Plan rysowania: ścieżki SVG → koło, łuk, odcinek albo punkt, potem kolejność ruchów."""
+"""Drawing plan: SVG paths become a circle, arc, line, or point, then a motion order."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ class Stroke:
 
 @dataclass
 class Motion:
-    """Ruch w jednostkach SVG. travel i retract trzymają pisak w powietrzu."""
+    """A motion in SVG units. travel and retract keep the pen in the air."""
 
     kind: str
     target: complex
@@ -67,7 +67,7 @@ def plan_drawing(
     resolution: float = 1.0,
     join_mm: float = JOIN_MM,
 ) -> Plan:
-    """Zbuduj kolejność kresek i ruchy pisaka."""
+    """Build the stroke order and the pen motions."""
     scale = scale if scale else 1.0
     paths = _drop_internal_mesh_edges(paths)
     strokes = [_classify_path(path, scale, resolution) for path in paths]
@@ -77,7 +77,7 @@ def plan_drawing(
 
 
 def _drop_internal_mesh_edges(paths: list[svgpathtools.Path]) -> list[svgpathtools.Path]:
-    """Z siatki trójkątów zostaw krawędzie brzegu i zepnij je w łańcuchy."""
+    """From a triangle mesh, keep the boundary edges and chain them."""
     triangles = []
     others = []
     for path in paths:

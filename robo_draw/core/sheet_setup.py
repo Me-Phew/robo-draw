@@ -1,4 +1,4 @@
-"""Układ kartki i końcówka pisaka zapisane do JSON."""
+"""Sheet frame and pen tip saved to JSON."""
 
 from __future__ import annotations
 
@@ -10,13 +10,13 @@ from robodk import robomath
 
 
 def frame_matrix(origin: tuple[float, float, float], x_point: tuple[float, float, float], y_point: tuple[float, float, float]) -> list[list[float]]:
-    """Macierz układu: oś X w stronę drugiego punktu, Z w górę stacji."""
+    """Frame matrix: X toward the second point, Z up in the station."""
     x_axis = _normalize(_sub(x_point, origin))
     y_raw = _sub(y_point, origin)
     z_axis = _cross(x_axis, y_raw)
     length = math.sqrt(sum(component * component for component in z_axis))
     if length < 1e-4:
-        raise ValueError("Punkty kartki leżą na jednej linii. Rozsuń punkt X i punkt Y.")
+        raise ValueError("The sheet points are colinear. Separate the X point and the Y point.")
     z_axis = tuple(component / length for component in z_axis)
     y_axis = _cross(z_axis, x_axis)
     if z_axis[2] < 0:
@@ -38,14 +38,14 @@ def sheet_extents(
     x_point: tuple[float, float, float],
     y_point: tuple[float, float, float],
 ) -> tuple[float, float, float]:
-    """Szerokość, wysokość i znak Y. Znak -1 znaczy, że kartka leży po ujemnym Y układu (Z i tak w górę)."""
+    """Width, height, and Y sign. Sign -1 means the sheet lies on negative frame Y (Z still points up)."""
     rows = frame_matrix(origin, x_point, y_point)
     x_axis = (rows[0][0], rows[1][0], rows[2][0])
     y_axis = (rows[0][1], rows[1][1], rows[2][1])
     width = _dot(_sub(x_point, origin), x_axis)
     along_y = _dot(_sub(y_point, origin), y_axis)
     if width < 1.0 or abs(along_y) < 1.0:
-        raise ValueError("Kartka jest mniejsza niż 1 mm. Dotknij końców krawędzi, nie punktów obok rogu.")
+        raise ValueError("The sheet is smaller than 1 mm. Touch the ends of the edges, not points next to the corner.")
     return width, abs(along_y), (1.0 if along_y >= 0.0 else -1.0)
 
 
@@ -60,7 +60,7 @@ def sheet_bounds(sheet: dict) -> tuple[float, float, float] | None:
 
 
 def fit_paths(paths: list, width: float, height: float, requested_scale: float | None, margin: float = SHEET_MARGIN_MM):
-    """Przesuwa rysunek do rogu kartki i dobiera skalę, która mieści go w prostokącie."""
+    """Shift the drawing to the sheet corner and pick a scale that fits the rectangle."""
     inset = min(margin, width * 0.05, height * 0.05)
     usable_w = width - 2.0 * inset
     usable_h = height - 2.0 * inset
@@ -90,7 +90,7 @@ def save_sheet(path: Path, sheet: dict) -> None:
 def load_sheet(path: Path) -> dict:
     sheet = json.loads(path.read_text(encoding="utf-8"))
     if "frame_pose" not in sheet or "tool_pose_xyzrpw" not in sheet:
-        raise ValueError(f"Plik {path} nie jest setupem kartki.")
+        raise ValueError(f"{path} is not a sheet setup.")
     return sheet
 
 
@@ -127,5 +127,5 @@ def _cross(a: tuple[float, float, float], b: tuple[float, float, float]) -> tupl
 def _normalize(vector: tuple[float, float, float]) -> tuple[float, float, float]:
     length = math.sqrt(sum(component * component for component in vector))
     if length < 1.0:
-        raise ValueError("Punkty kartki są bliżej niż 1 mm. Odsuń punkt X od rogu.")
+        raise ValueError("The sheet points are closer than 1 mm. Move the X point away from the corner.")
     return tuple(component / length for component in vector)

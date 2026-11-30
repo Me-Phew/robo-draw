@@ -1,4 +1,4 @@
-"""Rysunek ze ścieżek SVG."""
+"""A drawing loaded from SVG paths."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ class SvgDrawing(Drawing):
 
 
 def _split_discontinuous(path: svgpathtools.Path) -> list:
-    """Rozcina ścieżkę tam, gdzie kolejny odcinek nie zaczyna się na końcu poprzedniego."""
+    """Split a path where a later segment does not start at the previous segment's end."""
     if not path:
         return []
 

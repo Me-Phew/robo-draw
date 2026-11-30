@@ -1,4 +1,4 @@
-"""Wybór klasy rysunku po rozszerzeniu pliku."""
+"""Pick a drawing class from the file extension."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ _BY_SUFFIX: dict[str, type[Drawing]] = {
 def drawing_for(path: Path) -> Drawing:
     drawing_type = _BY_SUFFIX.get(path.suffix.lower())
     if drawing_type is None:
-        raise ValueError(f"Plik {path.name} musi być SVG, PNG albo JPG.")
+        raise ValueError(f"{path.name} must be an SVG, PNG, or JPG file.")
     return drawing_type()
 
 
