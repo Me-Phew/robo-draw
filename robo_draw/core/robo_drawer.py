@@ -1,15 +1,19 @@
 import math
-from mephew_python_commons import LoggerFactory
-from robodk import robolink, robomath
+import threading
 
-from .drawings import drawing_for
-from .sheet_setup import fit_paths, frame_matrix, pose_to_xyzrpw, rows_to_pose, save_sheet, sheet_extents
+from robodk import robolink, robomath
 from tqdm import tqdm
-import numpy as np
 
 from .draw_options import DrawOptions
-from .settings import RoboDrawerSettings
+from .drawings import drawing_for
+from .log import get_logger
 from .planner import plan_drawing
+from .settings import RoboDrawerSettings
+from .sheet_setup import fit_paths, frame_matrix, pose_to_xyzrpw, rows_to_pose, save_sheet, sheet_extents
+
+
+class DrawingCancelled(Exception):
+    """The operator stopped the drawing before it finished."""
 
 
 def _distance_mm(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
@@ -29,14 +33,10 @@ class RoboDrawer:
     def __init__(self, robo_drawer_settings: RoboDrawerSettings):
         self._settings: RoboDrawerSettings = robo_drawer_settings
 
-        self._logger = LoggerFactory(log_files_prefix="RoboDraw").get_logger(
-            self.__class__.__name__, level=self._settings.LOG_LEVEL
-        )
-
-        # Cache SolveIK results to avoid repeated expensive calls.
-        self._ik_cache: dict[str, list[float]] = {}
-        # Poses that already logged a missing IK solution, to limit warning spam.
-        self._ik_failure_logged: set[str] = set()
+        self._logger = get_logger(self.__class__.__name__, self._settings.LOG_LEVEL)
+        self._cancel = threading.Event()
+        self.progress_done = 0
+        self.progress_total = 0
 
         self._logger.debug(f"RoboDrawer initialized with settings: {self._settings}")
 
@@ -171,7 +171,21 @@ class RoboDrawer:
             return item
         return self._robot.AddTool(robomath.eye(4), name)
 
+    def request_stop(self) -> None:
+        """Ask the motion loop to stop and tell RoboDK to halt the current move."""
+        self._cancel.set()
+        robot = getattr(self, "_robot", None)
+        if robot is None:
+            return
+        try:
+            robot.Stop()
+        except Exception:
+            self._logger.exception("Robot stop failed")
+
     def draw(self, draw_options: DrawOptions) -> None:
+        self._cancel.clear()
+        self.progress_done = 0
+        self.progress_total = 0
         if not draw_options.svg_path.exists():
             self._logger.error(f"SVG file not found: {draw_options.svg_path}")
             raise FileNotFoundError(f"SVG file not found: {draw_options.svg_path}")
@@ -199,7 +213,12 @@ class RoboDrawer:
             )
 
         self._logger.info("Planning motions...")
-        plan = plan_drawing(paths, scale=scale, resolution=draw_options.resolution)
+        plan = plan_drawing(
+            paths,
+            scale=scale,
+            resolution=draw_options.resolution,
+            join_mm=draw_options.join_mm,
+        )
         counts = ", ".join(f"{kind}={count}" for kind, count in sorted(plan.counts().items()))
         self._logger.info(
             f"Plan: {len(plan.strokes)} strokes ({counts}), {len(plan.motions)} motions."
@@ -269,9 +288,17 @@ class RoboDrawer:
     ) -> None:
         """Run the plan: MoveL at a constant height above the sheet, MoveL or MoveC on the paper."""
         self._robot.setPoseFrame(self._frame)
+        self._robot.setTool(self._tool)
         orient_tool = robomath.rotx(180 * robomath.pi / 180)
         if scale is None:
             scale = draw_options.scale
+
+        # Positive Z of the sheet frame is above the paper. The old -10 drove the pen into the sheet.
+        clearance = abs(float(draw_options.approach_dist))
+        self.progress_total = len(plan.motions)
+        self.progress_done = 0
+        if self._settings.CHECK_REACHABILITY:
+            self._assert_reachable(plan, scale, margin, y_sign, orient_tool, clearance)
 
         self._logger.info("Moving robot to home position.")
         self._go_home()
@@ -279,55 +306,72 @@ class RoboDrawer:
         pen_down = False
         last_xy = None
         fast = None
-        # Positive Z of the sheet frame is above the paper. The old -10 drove the pen into the sheet.
-        clearance = abs(float(draw_options.approach_dist))
 
         def pace(travel: bool) -> None:
             nonlocal fast
             if fast == travel:
                 return
             fast = travel
+            settings = self._settings
             if travel:
                 self._robot.setRounding(0)
-                self._robot.setSpeed(500, 180, 2500, 800)
+                self._robot.setSpeed(
+                    settings.TRAVEL_LINEAR_SPEED,
+                    settings.TRAVEL_JOINT_SPEED,
+                    settings.TRAVEL_LINEAR_ACCEL,
+                    settings.TRAVEL_JOINT_ACCEL,
+                )
             else:
-                self._robot.setRounding(1.0)
-                self._robot.setSpeed(150, 90, 1000, 400)
+                self._robot.setRounding(settings.DRAW_ROUNDING_MM)
+                self._robot.setSpeed(
+                    settings.DRAW_LINEAR_SPEED,
+                    settings.DRAW_JOINT_SPEED,
+                    settings.DRAW_LINEAR_ACCEL,
+                    settings.DRAW_JOINT_ACCEL,
+                )
 
-        for motion in tqdm(plan.motions, desc="Drawing"):
-            if motion.kind == "travel":
-                self._robot.WaitMove()
-                pace(True)
-                if pen_down and last_xy is not None:
-                    self._move_linear(self._pen_pose(last_xy, clearance, scale, orient_tool, margin, y_sign))
-                self._move_linear(self._pen_pose(motion.target, clearance, scale, orient_tool, margin, y_sign))
-                self._move_linear(self._pen_pose(motion.target, 0, scale, orient_tool, margin, y_sign))
-                pen_down = True
-                last_xy = motion.target
-            elif motion.kind == "line":
-                pace(False)
-                pose = self._pen_pose(motion.target, 0, scale, orient_tool, margin, y_sign)
-                self._move_linear(pose, blocking=False)
-                self._paint(pose, draw_options)
-                last_xy = motion.target
-            elif motion.kind == "arc":
-                pace(False)
-                via = self._pen_pose(motion.via, 0, scale, orient_tool, margin, y_sign)
-                end = self._pen_pose(motion.target, 0, scale, orient_tool, margin, y_sign)
-                try:
-                    self._robot.MoveC(via, end, blocking=False)
-                except Exception as exc:
-                    self._logger.warning(f"MoveC failed ({exc}); drawing the arc as two lines.")
-                    self._move_linear(via, blocking=False)
-                    self._move_linear(end, blocking=False)
-                self._paint(end, draw_options)
-                last_xy = motion.target
-            elif motion.kind == "retract":
-                self._robot.WaitMove()
-                pace(True)
-                if pen_down and last_xy is not None:
-                    self._move_linear(self._pen_pose(last_xy, clearance, scale, orient_tool, margin, y_sign))
-                pen_down = False
+        try:
+            for motion in tqdm(plan.motions, desc="Drawing"):
+                if self._cancel.is_set():
+                    raise DrawingCancelled()
+                if motion.kind == "travel":
+                    self._robot.WaitMove()
+                    pace(True)
+                    if pen_down and last_xy is not None:
+                        self._move_linear(self._pen_pose(last_xy, clearance, scale, orient_tool, margin, y_sign))
+                    self._move_linear(self._pen_pose(motion.target, clearance, scale, orient_tool, margin, y_sign))
+                    self._move_linear(self._pen_pose(motion.target, 0, scale, orient_tool, margin, y_sign))
+                    pen_down = True
+                    last_xy = motion.target
+                elif motion.kind == "line":
+                    pace(False)
+                    pose = self._pen_pose(motion.target, 0, scale, orient_tool, margin, y_sign)
+                    self._move_linear(pose, blocking=False)
+                    self._paint(pose, draw_options)
+                    last_xy = motion.target
+                elif motion.kind == "arc":
+                    pace(False)
+                    via = self._pen_pose(motion.via, 0, scale, orient_tool, margin, y_sign)
+                    end = self._pen_pose(motion.target, 0, scale, orient_tool, margin, y_sign)
+                    try:
+                        self._robot.MoveC(via, end, blocking=False)
+                    except Exception as exc:
+                        self._logger.warning(f"MoveC failed ({exc}); drawing the arc as two lines.")
+                        self._move_linear(via, blocking=False)
+                        self._move_linear(end, blocking=False)
+                    self._paint(end, draw_options)
+                    last_xy = motion.target
+                elif motion.kind == "retract":
+                    self._robot.WaitMove()
+                    pace(True)
+                    if pen_down and last_xy is not None:
+                        self._move_linear(self._pen_pose(last_xy, clearance, scale, orient_tool, margin, y_sign))
+                    pen_down = False
+                self.progress_done += 1
+        except (KeyboardInterrupt, DrawingCancelled):
+            self._logger.warning("Drawing stopped.")
+            self._stop_and_lift(pen_down, last_xy, clearance, scale, orient_tool, margin, y_sign)
+            raise
 
         self._robot.WaitMove()
 
@@ -335,19 +379,52 @@ class RoboDrawer:
         self._go_home()
         self._logger.info("SVG drawing routine completed.")
 
+    def _assert_reachable(self, plan, scale: float, margin: float, y_sign: float, orient_tool, clearance: float) -> None:
+        """Reject the plan before the pen touches the paper when a pose has no IK solution.
+
+        MoveL_Test is not used here: RoboDK drives the robot to the tested pose.
+        """
+        tool = self._robot.PoseTool()
+        reference = self._robot.PoseFrame()
+        checked = 0
+        for motion in plan.motions:
+            points = [motion.target]
+            if motion.via is not None:
+                points.append(motion.via)
+            if motion.kind == "travel":
+                heights = (clearance, 0.0)
+            elif motion.kind == "retract":
+                heights = (clearance,)
+            elif motion.pen_down:
+                heights = (0.0,)
+            else:
+                continue
+            for point in points:
+                for height in heights:
+                    pose = self._pen_pose(point, height, scale, orient_tool, margin, y_sign)
+                    solution = self._robot.SolveIK(pose, tool=tool, reference=reference)
+                    joints = solution.list() if hasattr(solution, "list") else list(solution)
+                    checked += 1
+                    if len(joints) < 4:
+                        raise RuntimeError(
+                            f"No IK solution for ({point.real:.1f}, {point.imag:.1f}) at z={height:.1f} mm. "
+                            "The pen was not lowered."
+                        )
+        self._logger.info(f"Reachability check passed for {checked} poses.")
+
+    def _stop_and_lift(self, pen_down: bool, last_xy, clearance: float, scale: float, orient_tool, margin: float, y_sign: float) -> None:
+        self.request_stop()
+        if not pen_down or last_xy is None:
+            return
+        try:
+            self._move_linear(self._pen_pose(last_xy, clearance, scale, orient_tool, margin, y_sign))
+        except Exception:
+            self._logger.exception("Failed to lift the pen after stop")
+
     def _pen_pose(self, point: complex, z_mm: float, scale: float, orient_tool, margin: float = 0.0, y_sign: float = 1.0):
         x_mm = margin + point.real * scale
         y_mm = y_sign * (margin + point.imag * scale)
         return robomath.transl(x_mm, y_mm, z_mm) * orient_tool
-
-    def _move_joints(self, pose, last_joints: list[float], frame_pose) -> list[float]:
-        joints = self._solve_ik_stable(pose, last_joints, frame_pose)
-        try:
-            self._robot.MoveJ(joints, blocking=True)
-        except Exception as exc:
-            self._logger.warning(f"MoveJ failed ({exc}); trying MoveL.")
-            self._move_linear(pose)
-        return joints
 
     def _move_linear(self, pose, blocking: bool = True) -> None:
         self._robot.MoveL(pose, blocking=blocking)
@@ -356,116 +433,13 @@ class RoboDrawer:
         if draw_options.use_visual_simulation and self._board and self._pixel:
             self._board.AddGeometry(self._pixel, pose)
 
-
-    def _solve_ik_stable(self, pose, last_joints: list[float], frame_pose, max_attempts: int = 5) -> list[float]:
-        """
-        Stable IK solution with a cache, extra seeds, and limited warnings.
-        """
-        try:
-            pose_key = str(pose)
-        except Exception:
-            pose_key = repr(pose)
-
-        if pose_key in self._ik_cache:
-            return list(self._ik_cache[pose_key])
-
-        best_joints = None
-        best_score = float('inf')
-
-        candidates = []
-        if last_joints:
-            candidates.append(list(last_joints))
-        candidates.append([0.0, -70.0, -95.0, -104.0, 90.0, -20.0])
-        candidates.append([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-        if last_joints:
-            for delta in (5.0, -5.0):
-                candidates.append([j + delta for j in last_joints])
-        candidates = candidates[:max_attempts]
-
-        for attempt_idx, joints_approx in enumerate(candidates):
-            try:
-                ik_result = self._robot.SolveIK(pose, joints_approx=joints_approx, reference=frame_pose)
-                if not ik_result:
-                    continue
-                joints = ik_result.list()
-                if not joints:
-                    continue
-
-                if self._is_solution_valid(joints):
-                    score = self._joint_distance(last_joints, joints)
-                    try:
-                        if abs(joints[0] - last_joints[0]) > 150:
-                            score += 1000.0
-                    except Exception:
-                        pass
-
-                    if score < best_score:
-                        best_score = score
-                        best_joints = joints
-            except Exception as e:
-                self._logger.debug(f"IK attempt {attempt_idx + 1} failed: {e}")
-                continue
-
-        if best_joints is not None:
-            try:
-                self._ik_cache[pose_key] = list(best_joints)
-            except Exception:
-                pass
-            self._logger.debug(f"Found stable IK solution with score {best_score}")
-            return best_joints
-        else:
-            if pose_key not in self._ik_failure_logged:
-                self._logger.warning("No valid IK solution found after multiple attempts; using last known joints")
-                self._ik_failure_logged.add(pose_key)
-            try:
-                self._ik_cache[pose_key] = list(last_joints)
-            except Exception:
-                pass
-            return last_joints
-
-    def _is_solution_valid(self, joints: list[float]) -> bool:
-        """Check that an IK solution is inside the joint limits and looks realistic."""
-        joint_limits = [
-            (-170, 170),
-            (-180, 180),
-            (-180, 180),
-            (-180, 180),
-            (-180, 180),
-            (-180, 180)
-        ]
-
-        for i, (j, limits) in enumerate(zip(joints, joint_limits)):
-            if j < limits[0] or j > limits[1]:
-                self._logger.debug(f"Joint {i+1} out of limits: {j} not in {limits}")
-                return False
-
-        try:
-            if abs(joints[1]) < 20 and joints[2] > -20:
-                return False
-        except Exception:
-            pass
-
-        return True
-
-    def _joint_distance(self, joints1: list[float], joints2: list[float]) -> float:
-        """Distance between joint configurations, with 360 degree wrap. NumPy version."""
-        try:
-            a = np.asarray(joints1, dtype=float)
-            b = np.asarray(joints2, dtype=float)
-            if a.size == 0 or b.size == 0 or a.shape != b.shape:
-                return float("inf")
-            diff = np.abs(a - b)
-            diff = np.minimum(diff, 360.0 - diff)
-            return float(np.linalg.norm(diff))
-        except Exception:
-            return float("inf")
-
     def _go_home(self) -> None:
-        """Move to the home pose (MoveJ with exception handling)."""
-        custom_home = [0, -70, -95, -104, 90, -20]
-        self._logger.debug(f"Moving to custom home position: {custom_home}")
+        """Move to the home pose. A failed move is not ignored."""
+        home = list(self._settings.HOME_JOINTS)
+        self._logger.debug(f"Moving to home position: {home}")
         try:
-            self._robot.MoveJ(custom_home, blocking=True)
-        except Exception as e:
-            self._logger.exception(f"Failed to MoveJ to home: {e}")
+            self._robot.MoveJ(home, blocking=True)
+        except Exception:
+            self._logger.exception("Failed to MoveJ to home")
+            raise
 

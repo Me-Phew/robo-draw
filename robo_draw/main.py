@@ -1,17 +1,20 @@
 from pathlib import Path
 
 import typer
-from mephew_python_commons import LoggerFactory
 
 from . import DrawOptions, RoboDrawer, RoboDrawerSettings
-from .core.sheet_setup import load_sheet, sheet_bounds
+from .core.drawings import drawing_for
+from .core.log import get_logger
+from .core.planner import JOIN_MM, motion_lengths_mm, motions_to_svg, plan_drawing
+from .core.sheet_setup import fit_paths, load_sheet, sheet_bounds
 
 app = typer.Typer(help="RoboDraw - SVG drawing application for robots")
 
 
 @app.command()
 def draw(
-    svg_path: Path = typer.Option(..., help="SVG, PNG, or JPG file to draw"),
+    drawing: Path | None = typer.Argument(None, help="SVG, PNG, or JPG file to draw"),
+    svg_path: Path | None = typer.Option(None, "--svg-path", help="Same file, if you prefer a flag"),
     run_on_robot: bool = typer.Option(False, help="Whether to run the drawing on the robot"),
     force_robot: bool = typer.Option(False, help="Whether to force runnning on the robot"),
     robot_name: str = typer.Option("Hanwha HCR-3A", help="Name of the robot in RoboDK"),
@@ -29,12 +32,27 @@ def draw(
         None, help="Drawing scale. Omit this with --setup to fit the drawing to the sheet."
     ),
     resolution: float = typer.Option(1.0, help="Resolution in mm per point"),
+    join_mm: float = typer.Option(JOIN_MM, help="Gaps up to this width are drawn, not jumped"),
     setup: Path | None = typer.Option(None, help="JSON from the sheet and pen setup"),
+    dry_run: bool = typer.Option(False, help="Plan the drawing and write an SVG preview, without RoboDK"),
+    preview: Path | None = typer.Option(None, help="Where to write the dry-run preview SVG"),
 ):
     """Draw an SVG, PNG, or JPG file."""
+    source = _drawing_source(drawing, svg_path)
+    if scale is not None and scale <= 0:
+        raise typer.BadParameter("scale must be positive")
+    if resolution <= 0:
+        raise typer.BadParameter("resolution must be positive")
+    if join_mm < 0:
+        raise typer.BadParameter("join must be zero or positive")
+
     settings: RoboDrawerSettings = RoboDrawerSettings(_env_file=".env", _env_file_encoding="utf-8")
 
-    logger = LoggerFactory(log_files_prefix="RoboDraw").get_logger(__name__, level=settings.LOG_LEVEL)
+    if dry_run:
+        _run_dry_run(source, scale, resolution, join_mm, setup, preview)
+        return
+
+    logger = get_logger(__name__, settings.LOG_LEVEL)
 
     logger.info("Starting RoboDraw application.")
 
@@ -58,7 +76,7 @@ def draw(
 
     logger.debug("Preparing draw options.")
     draw_options: DrawOptions = DrawOptions(
-        svg_path=svg_path,
+        svg_path=source,
         frame_item_name=frame_item_name,
         tool_item_name=tool_item_name,
         use_visual_simulation=use_visual_simulation,
@@ -67,6 +85,7 @@ def draw(
         approach_dist=approach_dist,
         scale=1.0 if scale is None else scale,
         resolution=resolution,
+        join_mm=join_mm,
         sheet_width_mm=sheet_width,
         sheet_height_mm=sheet_height,
         sheet_y_sign=sheet_y_sign,
@@ -74,7 +93,11 @@ def draw(
     )
 
     logger.debug("Starting drawing process.")
-    return drawer.draw(draw_options)
+    try:
+        return drawer.draw(draw_options)
+    except KeyboardInterrupt:
+        print("Stopped.")
+        raise typer.Exit(code=130)
 
 
 @app.command()
@@ -99,7 +122,7 @@ def setup(
 
 @app.command()
 def serve(
-    host: str = typer.Option("0.0.0.0", help="Host address to bind to"),
+    host: str = typer.Option("127.0.0.1", help="Host address to bind to"),
     port: int = typer.Option(8000, help="Port to listen on"),
 ):
     """Start the API server to receive SVG files remotely."""
@@ -108,6 +131,41 @@ def serve(
     print(f"Starting RoboDraw API server on {host}:{port}")
     print(f"Documentation available at http://{host}:{port}/docs")
     run_server(host=host, port=port)
+
+
+def _drawing_source(drawing: Path | None, svg_path: Path | None) -> Path:
+    if drawing is not None and svg_path is not None and drawing != svg_path:
+        raise typer.BadParameter("Pass the drawing either as a path or with --svg-path, not both.")
+    source = drawing or svg_path
+    if source is None:
+        raise typer.BadParameter("Pass the SVG, PNG, or JPG to draw.")
+    return source
+
+
+def _run_dry_run(
+    source: Path,
+    scale: float | None,
+    resolution: float,
+    join_mm: float,
+    setup: Path | None,
+    preview: Path | None,
+) -> None:
+    paths = drawing_for(source).load(source)
+    used_scale = 1.0 if scale is None else scale
+    if setup is not None:
+        bounds = sheet_bounds(load_sheet(setup))
+        if bounds is not None:
+            width, height, _sign = bounds
+            paths, used_scale, _margin, svg_w, svg_h = fit_paths(paths, width, height, scale)
+            print(f"Sheet {width:.1f} x {height:.1f} mm, drawing {svg_w:.1f} x {svg_h:.1f}, scale {used_scale:.4f}.")
+    plan = plan_drawing(paths, scale=used_scale, resolution=resolution, join_mm=join_mm)
+    drawn, travel = motion_lengths_mm(plan.motions, used_scale)
+    counts = ", ".join(f"{kind}={count}" for kind, count in sorted(plan.counts().items()))
+    destination = preview or source.with_suffix(".preview.svg")
+    destination.write_text(motions_to_svg(plan.motions), encoding="utf-8")
+    print(f"Strokes: {len(plan.strokes)} ({counts})")
+    print(f"Pen down {drawn:.1f} mm, travel {travel:.1f} mm")
+    print(f"Preview: {destination}")
 
 
 def main():

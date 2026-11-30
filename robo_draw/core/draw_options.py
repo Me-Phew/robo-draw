@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class DrawOptions(BaseModel):
@@ -16,8 +16,9 @@ class DrawOptions(BaseModel):
     board_item_name: str | None
 
     approach_dist: int
-    scale: float
-    resolution: float
+    scale: float = Field(gt=0)
+    resolution: float = Field(gt=0)
+    join_mm: float = Field(default=0.4, ge=0)
 
     # Sheet rectangle from the setup file. Empty fields mean: draw at `scale`, without fitting.
     sheet_width_mm: float | None = None

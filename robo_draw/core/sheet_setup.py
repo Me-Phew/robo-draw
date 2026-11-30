@@ -60,17 +60,32 @@ def sheet_bounds(sheet: dict) -> tuple[float, float, float] | None:
 
 
 def fit_paths(paths: list, width: float, height: float, requested_scale: float | None, margin: float = SHEET_MARGIN_MM):
-    """Shift the drawing to the sheet corner and pick a scale that fits the rectangle."""
+    """Center the drawing on the sheet. Rotate it by 90 degrees when that fits a larger scale."""
+    if requested_scale is not None and requested_scale <= 0:
+        raise ValueError("scale must be positive")
     inset = min(margin, width * 0.05, height * 0.05)
     usable_w = width - 2.0 * inset
     usable_h = height - 2.0 * inset
+    if usable_w <= 0 or usable_h <= 0:
+        raise ValueError("The sheet is smaller than the margin.")
+
+    upright = _orientation_fit(paths, usable_w, usable_h)
+    turned = _orientation_fit([path.rotated(90) for path in paths], usable_w, usable_h)
+    paths, svg_w, svg_h, fit = turned if turned[3] > upright[3] * 1.02 else upright
+    scale = fit if requested_scale is None else min(requested_scale, fit)
+    xmin, ymin, _, _ = _paths_bbox(paths)
+    extra_x = usable_w - svg_w * scale
+    extra_y = usable_h - svg_h * scale
+    delta = complex(extra_x / (2.0 * scale) - xmin, extra_y / (2.0 * scale) - ymin)
+    return [path.translated(delta) for path in paths], scale, inset, svg_w, svg_h
+
+
+def _orientation_fit(paths: list, usable_w: float, usable_h: float):
     xmin, ymin, xmax, ymax = _paths_bbox(paths)
     svg_w = max(xmax - xmin, 1e-6)
     svg_h = max(ymax - ymin, 1e-6)
     fit = min(usable_w / svg_w, usable_h / svg_h)
-    scale = fit if requested_scale is None else min(abs(requested_scale), fit)
-    delta = complex(-xmin, -ymin)
-    return [path.translated(delta) for path in paths], scale, inset, svg_w, svg_h
+    return paths, svg_w, svg_h, fit
 
 
 def pose_to_xyzrpw(pose) -> list[float]:

@@ -110,3 +110,112 @@ def test_straight_stroke_is_one_line():
     plan = plan_drawing([path], scale=1.0)
     assert [stroke.kind for stroke in plan.strokes] == ["line"]
     assert [motion.kind for motion in plan.motions] == ["travel", "line", "retract"]
+
+
+def test_square_keeps_corners():
+    square = svgpathtools.Path(
+        svgpathtools.Line(0j, 100 + 0j),
+        svgpathtools.Line(100 + 0j, 100 + 100j),
+        svgpathtools.Line(100 + 100j, 100j),
+        svgpathtools.Line(100j, 0j),
+    )
+    plan = plan_drawing([square], scale=1.0, resolution=1.0)
+    points = plan.strokes[0].points
+    assert any(abs(point - 100) < 1e-6 for point in points)
+    assert any(abs(point - (100 + 100j)) < 1e-6 for point in points)
+
+
+def test_zigzag_keeps_vertices():
+    corners = [complex(index * 5, 5 if index % 2 else 0) for index in range(200)]
+    path = svgpathtools.Path(*[svgpathtools.Line(a, b) for a, b in zip(corners, corners[1:])])
+    plan = plan_drawing([path], scale=1.0, resolution=1.0)
+    assert plan.strokes[0].kind == "polyline"
+    assert len(plan.strokes[0].points) >= 190
+
+
+def test_resolution_still_changes_a_long_curve():
+    from robo_draw.core.planner import _samples
+
+    curve = svgpathtools.Path(svgpathtools.CubicBezier(0j, 30 + 80j, 70 - 80j, 100 + 0j))
+    coarse = _samples(curve, 1.0, 20.0)
+    fine = _samples(curve, 1.0, 1.0)
+    assert len(fine) > len(coarse)
+    assert abs(fine[0]) < 1e-6
+    assert abs(fine[-1] - 100) < 1e-6
+
+
+def test_parallel_lines_are_not_joined_across_a_gap():
+    first = svgpathtools.Path(svgpathtools.Line(0j, 50 + 0j))
+    second = svgpathtools.Path(svgpathtools.Line(2.5j, 50 + 2.5j))
+    plan = plan_drawing([first, second], scale=1.0, join_mm=0.4)
+    kinds = [motion.kind for motion in plan.motions]
+    assert kinds == ["travel", "line", "travel", "line", "retract"]
+    assert abs(plan.motions[2].target - (50 + 2.5j)) < 1e-6
+    assert abs(plan.motions[3].target - 2.5j) < 1e-6
+
+
+def test_small_gap_is_drawn_and_a_dot_is_not_swallowed():
+    line = svgpathtools.Path(svgpathtools.Line(0j, 50 + 0j))
+    nearby = svgpathtools.Path(svgpathtools.Line(50 + 0.2j, 50.1 + 0.2j))
+    connected = plan_drawing(
+        [line, svgpathtools.Path(svgpathtools.Line(50 + 0.2j, 80 + 0.2j))],
+        scale=1.0,
+        join_mm=0.4,
+    )
+    pen_down = [motion for motion in connected.motions if motion.pen_down]
+    assert any(abs(motion.target - (50 + 0.2j)) < 1e-6 for motion in pen_down)
+
+    dotted = plan_drawing([line, nearby], scale=1.0, join_mm=0.4)
+    travels = [motion for motion in dotted.motions if motion.kind == "travel"]
+    assert len(travels) == 2
+
+
+def test_order_starts_near_the_corner_and_a_circle_starts_near_the_cursor():
+    far = svgpathtools.Path(svgpathtools.Line(80 + 80j, 90 + 80j))
+    near = svgpathtools.Path(svgpathtools.Line(1 + 0j, 8 + 0j))
+    plan = plan_drawing([far, near], scale=1.0)
+    assert abs(plan.strokes[0].start - (1 + 0j)) < 1e-6
+
+    circle = _circle_path(5, 40 + 0j)
+    lead = svgpathtools.Path(svgpathtools.Line(0j, 20 + 0j))
+    plan = plan_drawing([circle, lead], scale=1.0)
+    assert plan.strokes[0].kind == "line"
+    assert plan.strokes[1].kind == "circle"
+    assert abs(plan.strokes[1].start - (35 + 0j)) < 0.5
+
+
+def test_scale_must_be_positive():
+    path = svgpathtools.Path(svgpathtools.Line(0j, 10 + 0j))
+    try:
+        plan_drawing([path], scale=0)
+    except ValueError as exc:
+        assert "positive" in str(exc)
+    else:
+        raise AssertionError("scale 0 should fail")
+
+
+def test_sheet_centers_and_rotates():
+    from robo_draw.core.sheet_setup import fit_paths
+
+    block = svgpathtools.Path(svgpathtools.Line(0j, 10 + 10j))
+    fitted, scale, _inset, _w, _h = fit_paths([block], 100, 80, None, margin=0)
+    assert abs(scale - 8.0) < 1e-6
+    assert abs(fitted[0].start.real - 1.25) < 1e-6
+    assert abs(fitted[0].start.imag) < 1e-6
+
+    wide = svgpathtools.Path(svgpathtools.Line(0j, 100 + 0j))
+    fitted, scale, *_rest = fit_paths([wide], 40, 120, None, margin=0)
+    assert scale > 1.0
+    span = fitted[0].end - fitted[0].start
+    assert abs(span.imag) > abs(span.real)
+
+
+def test_preview_reports_pen_down_length():
+    from robo_draw.core.planner import motion_lengths_mm, motions_to_svg
+
+    path = svgpathtools.Path(svgpathtools.Line(0j, 40 + 0j))
+    plan = plan_drawing([path], scale=2.0)
+    drawn, travel = motion_lengths_mm(plan.motions, 2.0)
+    assert abs(drawn - 80.0) < 1e-6
+    assert travel == 0.0
+    assert "stroke=\"#111\"" in motions_to_svg(plan.motions)
