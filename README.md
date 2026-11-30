@@ -191,7 +191,7 @@ Opcje, których używa się rzadziej:
 
 | Opcja | Domyślnie | Znaczenie |
 | --- | --- | --- |
-| `--svg-path` | wymagane | Plik SVG |
+| `--svg-path` | wymagane | Plik SVG, PNG albo JPG |
 | `--setup` | brak | JSON kartki. Włącza dopasowanie do prostokąta |
 | `--scale` | 1 bez setupu, auto z setupem | Mnożnik. Z setupem nie przekracza kartki |
 | `--resolution` | 1 | Gęstość próbkowania, mm |
@@ -202,6 +202,19 @@ Opcje, których używa się rzadziej:
 | `--run-on-robot` | wyłączone | Po próbie na symulatorze: rusz prawdziwym ramieniem |
 | `--force-robot` | wyłączone | Pozwala jechać na ramię, gdy RoboDK nie jest w symulacji |
 | `--use-visual-simulation` | wyłączone | Dokleja kopię obiektu `Pixel` do `Drawing Board` wzdłuż kreski |
+
+## PNG i JPG
+
+Ten sam parametr `--svg-path` przyjmuje obraz. Program szuka ciemnego tuszu na jasnym tle, bierze jego obrys i rysuje te kreski. Dziura w kształcie, na przykład środek litery O, zostaje pusta. Zdjęcie z dużą ilością szarości zamienia się w plamę, nie w portret.
+
+Przy skali 1 dłuższy bok ma około 200 mm. Z `--setup` obraz wpasowuje się w kartkę tak samo jak SVG.
+
+```bash
+uv run python -m robo_draw.main draw --svg-path rysunek.png --setup sheet.json
+uv run python -m robo_draw.main draw --svg-path szkic.jpg --setup sheet.json --scale 0.8
+```
+
+Przezroczyste PNG jest kładzione na białe tło. Biały rysunek na czarnym tle jest odwracany, żeby kreska dalej była tym, co pisak ma objechać.
 
 ## Jak jedzie ramię
 

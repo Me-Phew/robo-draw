@@ -11,6 +11,7 @@ from mephew_python_commons import LoggerFactory
 from pydantic import BaseModel
 
 from .core import DrawOptions, RoboDrawer, RoboDrawerSettings
+from .core.drawings import drawing_for
 
 
 class RobotStatus(str, Enum):
@@ -51,6 +52,15 @@ _current_file: Optional[str] = None
 _lock = threading.Lock()
 _settings: Optional[RoboDrawerSettings] = None
 _logger = None
+
+
+def _require_drawing_file(filename: str | None) -> None:
+    if not filename:
+        raise HTTPException(status_code=400, detail="Plik musi być SVG, PNG albo JPG.")
+    try:
+        drawing_for(Path(filename))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def get_logger():
@@ -183,11 +193,7 @@ async def draw_svg(
                 detail="Robot is already drawing. Wait for completion.",
             )
 
-        if not svg_file.filename.endswith(".svg"):
-            raise HTTPException(
-                status_code=400,
-                detail="File must be an SVG file.",
-            )
+        _require_drawing_file(svg_file.filename)
 
         # Save uploaded file to temp location
         try:
@@ -198,7 +204,7 @@ async def draw_svg(
             content = await svg_file.read()
             temp_path.write_bytes(content)
 
-            get_logger().info(f"Saved uploaded SVG to {temp_path}")
+            get_logger().info(f"Saved uploaded drawing to {temp_path}")
 
         except Exception as e:
             raise HTTPException(
@@ -260,11 +266,7 @@ async def draw_svg_sync(
                 detail="Robot is already drawing. Wait for completion.",
             )
 
-        if not svg_file.filename.endswith(".svg"):
-            raise HTTPException(
-                status_code=400,
-                detail="File must be an SVG file.",
-            )
+        _require_drawing_file(svg_file.filename)
 
         # Save uploaded file to temp location
         try:
@@ -275,7 +277,7 @@ async def draw_svg_sync(
             content = await svg_file.read()
             temp_path.write_bytes(content)
 
-            get_logger().info(f"Saved uploaded SVG to {temp_path}")
+            get_logger().info(f"Saved uploaded drawing to {temp_path}")
 
         except Exception as e:
             raise HTTPException(

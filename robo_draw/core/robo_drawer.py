@@ -1,8 +1,8 @@
 import math
-import svgpathtools
 from mephew_python_commons import LoggerFactory
 from robodk import robolink, robomath
 
+from .drawings import drawing_for
 from .sheet_setup import fit_paths, frame_matrix, pose_to_xyzrpw, rows_to_pose, save_sheet, sheet_extents
 from tqdm import tqdm
 import numpy as np
@@ -178,9 +178,10 @@ class RoboDrawer:
 
         self._init_drawing_items(draw_options)
 
-        self._logger.info(f"Starting drawing process for SVG: {draw_options.svg_path}")
-
-        paths, _, _ = self._load_svg(str(draw_options.svg_path))
+        drawing = drawing_for(draw_options.svg_path)
+        self._logger.info(f"Starting drawing process for: {draw_options.svg_path} ({type(drawing).__name__})")
+        paths = drawing.load(draw_options.svg_path)
+        self._logger.info(f"Wczytano {len(paths)} kresek.")
         scale = draw_options.scale
         margin = 0.0
         y_sign = 1.0
@@ -257,43 +258,6 @@ class RoboDrawer:
         self._logger.info(f"Board item '{draw_options.board_item_name}' obtained.")
 
         self._logger.info("Drawing items initialized successfully.")
-
-    def _load_svg(self, svg_path: str):
-        self._logger.info(f"Loading SVG file: {svg_path}")
-
-        paths, attributes, *rest = svgpathtools.svg2paths(svg_path)
-
-        split_paths = []
-        split_attributes = []
-        for path, attr in zip(paths, attributes):
-            for subpath in self._split_discontinuous_path(path):
-                split_paths.append(subpath)
-                split_attributes.append(attr)
-
-        self._logger.info(
-            f"Loaded {len(paths)} paths from SVG (split into {len(split_paths)} continuous segments)."
-        )
-
-        return split_paths, split_attributes, rest
-
-    def _split_discontinuous_path(self, path: svgpathtools.Path) -> list[svgpathtools.Path]:
-        """Split a path where a later segment does not start at the previous segment's end."""
-        if not path:
-            return []
-
-        subpaths = []
-        current = svgpathtools.Path()
-        current.append(path[0])
-
-        for i in range(1, len(path)):
-            if abs(path[i - 1].end - path[i].start) > 1e-5:
-                subpaths.append(current)
-                current = svgpathtools.Path()
-            current.append(path[i])
-
-        subpaths.append(current)
-        return subpaths
-
 
     def _execute_plan(
         self,

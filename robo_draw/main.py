@@ -11,7 +11,7 @@ app = typer.Typer(help="RoboDraw - SVG drawing application for robots")
 
 @app.command()
 def draw(
-    svg_path: Path = typer.Option(..., help="Path to the SVG file to draw"),
+    svg_path: Path = typer.Option(..., help="Plik SVG, PNG albo JPG do narysowania"),
     run_on_robot: bool = typer.Option(False, help="Whether to run the drawing on the robot"),
     force_robot: bool = typer.Option(False, help="Whether to force runnning on the robot"),
     robot_name: str = typer.Option("Hanwha HCR-3A", help="Name of the robot in RoboDK"),
@@ -31,7 +31,7 @@ def draw(
     resolution: float = typer.Option(1.0, help="Resolution in mm per point"),
     setup: Path | None = typer.Option(None, help="JSON z setupu kartki i pisaka"),
 ):
-    """Draw an SVG file using the robot."""
+    """Rysuj plik SVG, PNG albo JPG."""
     settings: RoboDrawerSettings = RoboDrawerSettings(_env_file=".env", _env_file_encoding="utf-8")
 
     logger = LoggerFactory(log_files_prefix="RoboDraw").get_logger(__name__, level=settings.LOG_LEVEL)
