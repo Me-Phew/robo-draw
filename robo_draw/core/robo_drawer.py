@@ -1,5 +1,6 @@
 import math
 import threading
+import time
 
 from robodk import robolink, robomath
 from tqdm import tqdm
@@ -75,16 +76,33 @@ class RoboDrawer:
         if not success:
             self._logger.error("Robot connection attempt failed.")
 
-        status, status_msg = self._robot.ConnectedState()
+        status, status_msg = self._wait_for_robot_ready()
 
         if status != robolink.ROBOTCOM_READY:
-            self._logger.error(f"Robot connection failed: {status_msg}")
-            raise ConnectionError(f"Failed to connect to robot: {status_msg}")
+            # Some drivers (e.g. Hanwha HCR) do not implement optional commands such as SETTOOL
+            # and answer "Unknown SETTOOL ...". The link itself is up, so this is not a failure.
+            link_down = status in (robolink.ROBOTCOM_DISCONNECTED, robolink.ROBOTCOM_NOT_CONNECTED)
+            if link_down or not status_msg.strip().lower().startswith("unknown "):
+                self._logger.error(f"Robot connection failed (status {status}): {status_msg}")
+                raise ConnectionError(f"Failed to connect to robot (status {status}): {status_msg}")
+            self._logger.warning(
+                f"Driver does not support a command sent on connect (status {status}): {status_msg}. "
+                "Continuing; the tool offset is applied by RoboDK, not by the controller."
+            )
 
         self._logger.info("Robot connected successfully.")
 
         self._RDK.setRunMode(robolink.RUNMODE_RUN_ROBOT)
         self._logger.info("Set RoboDK to run on robot mode.")
+
+    def _wait_for_robot_ready(self, timeout_s: float = 5.0) -> tuple[int, str]:
+        """Poll the driver state; right after connecting it may still report a transient message."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            status, status_msg = self._robot.ConnectedState()
+            if status == robolink.ROBOTCOM_READY or time.monotonic() >= deadline:
+                return status, status_msg
+            time.sleep(0.25)
 
     def teach_sheet(self, output, frame_name: str, tool_name: str, approach_dist: int) -> None:
         """Three pen touches: sheet corner, plus X, plus Y. Writes JSON and the RoboDK frames."""
