@@ -4,6 +4,7 @@ import typer
 
 from . import DrawOptions, RoboDrawer, RoboDrawerSettings
 from .core.drawings import drawing_for
+from .core.joint_path import joint_waypoints
 from .core.log import get_logger
 from .core.planner import JOIN_MM, motion_lengths_mm, motions_to_svg, plan_drawing
 from .core.sheet_setup import fit_paths, load_sheet, sheet_bounds
@@ -34,6 +35,9 @@ def draw(
     resolution: float = typer.Option(1.0, help="Resolution in mm per point"),
     join_mm: float = typer.Option(JOIN_MM, help="Gaps up to this width are drawn, not jumped"),
     setup: Path | None = typer.Option(None, help="JSON from the sheet and pen setup"),
+    joint_moves: bool = typer.Option(
+        False, help="Drive only with MoveJ: IK solved on the PC, strokes split into short steps"
+    ),
     dry_run: bool = typer.Option(False, help="Plan the drawing and write an SVG preview, without RoboDK"),
     preview: Path | None = typer.Option(None, help="Where to write the dry-run preview SVG"),
 ):
@@ -49,7 +53,8 @@ def draw(
     settings: RoboDrawerSettings = RoboDrawerSettings(_env_file=".env", _env_file_encoding="utf-8")
 
     if dry_run:
-        _run_dry_run(source, scale, resolution, join_mm, setup, preview)
+        joint_settings = settings if joint_moves else None
+        _run_dry_run(source, scale, resolution, join_mm, setup, preview, approach_dist, joint_settings)
         return
 
     logger = get_logger(__name__, settings.LOG_LEVEL)
@@ -86,6 +91,7 @@ def draw(
         scale=1.0 if scale is None else scale,
         resolution=resolution,
         join_mm=join_mm,
+        joint_moves=joint_moves,
         sheet_width_mm=sheet_width,
         sheet_height_mm=sheet_height,
         sheet_y_sign=sheet_y_sign,
@@ -149,14 +155,19 @@ def _run_dry_run(
     join_mm: float,
     setup: Path | None,
     preview: Path | None,
+    approach_dist: int,
+    joint_settings: RoboDrawerSettings | None,
 ) -> None:
     paths = drawing_for(source).load(source)
     used_scale = 1.0 if scale is None else scale
+    margin = 0.0
     if setup is not None:
-        bounds = sheet_bounds(load_sheet(setup))
+        sheet = load_sheet(setup)
+        approach_dist = int(sheet["approach_dist"])
+        bounds = sheet_bounds(sheet)
         if bounds is not None:
             width, height, _sign = bounds
-            paths, used_scale, _margin, svg_w, svg_h = fit_paths(paths, width, height, scale)
+            paths, used_scale, margin, svg_w, svg_h = fit_paths(paths, width, height, scale)
             print(f"Sheet {width:.1f} x {height:.1f} mm, drawing {svg_w:.1f} x {svg_h:.1f}, scale {used_scale:.4f}.")
     plan = plan_drawing(paths, scale=used_scale, resolution=resolution, join_mm=join_mm)
     drawn, travel = motion_lengths_mm(plan.motions, used_scale)
@@ -165,6 +176,17 @@ def _run_dry_run(
     destination.write_text(motions_to_svg(plan.motions), encoding="utf-8")
     print(f"Strokes: {len(plan.strokes)} ({counts})")
     print(f"Pen down {drawn:.1f} mm, travel {travel:.1f} mm")
+    if joint_settings is not None:
+        waypoints = joint_waypoints(
+            plan.motions,
+            lambda point: complex(margin + point.real * used_scale, margin + point.imag * used_scale),
+            abs(float(approach_dist)),
+            joint_settings.JOINT_ENTRY_MM,
+            joint_settings.JOINT_DRAW_STEP_MM,
+            joint_settings.JOINT_TRAVEL_STEP_MM,
+        )
+        on_paper = sum(1 for waypoint in waypoints if waypoint.pen_down)
+        print(f"Joint moves: {len(waypoints)} MoveJ ({on_paper} on paper)")
     print(f"Preview: {destination}")
 
 

@@ -19,6 +19,8 @@ class DrawOptions(BaseModel):
     scale: float = Field(gt=0)
     resolution: float = Field(gt=0)
     join_mm: float = Field(default=0.4, ge=0)
+    # Drive only with MoveJ from IK solved on the PC. For drivers that ignore the TCP.
+    joint_moves: bool = False
 
     # Sheet rectangle from the setup file. Empty fields mean: draw at `scale`, without fitting.
     sheet_width_mm: float | None = None

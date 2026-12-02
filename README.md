@@ -266,6 +266,50 @@ Program łączy się ze sterownikiem i przełącza RoboDK na ruch robota. Gdy st
 
 `setup` nie ma trybu prawdziwego ramienia. Trzy punkty naucz w symulacji, dojeżdżając modelem do miejsc, które odpowiadają kartce, albo jogiem na żywo jeszcze przed wywołaniem programu i zatwierdzając Enter, gdy czubek już stoi. Samo `setup` wysyła do RoboDK tylko odczyt pozycji i zapis układu, nie sekwencję rysowania.
 
+### Sterownik Hanwha
+
+Sterownik `HanwhaDriver` z RoboDK 6.2 zna tylko `CONNECT`, `DISCONNECT`, `STOP`, `QUIT`, `CJNT`, `MOVJ`, `MOVL`, `MOVC`, `SETDO` i `SETAO`. Na `SETTOOL`, `SPEED` czy `SETROUNDING` odpowiada `Unknown ...` i RoboDK czeka bez końca.
+
+`MOVJ` wysyła do kontrolera kąty złączy. `MOVL` i `MOVC` wysyłają samą pozę XYZ i kąty, a kontroler liczy ją od narzędzia wybranego na teach pendancie, nie od `Drawing Tool` w RoboDK. Gdy te dwa narzędzia się różnią, pisak trafia w inne miejsce niż w symulacji.
+
+Dlatego do rysowania na robocie służy nakładka `drivers/HanwhaDriver_robodraw.py`:
+
+1. Skopiuj ją do `C:\RoboDK\api\Robot\`, obok katalogu `v310`.
+2. W RoboDK: **Connect to robot → More options → Driver** wskaż ten plik.
+3. Na teach pendancie ustaw TCP pisaka, takie jak `tool_pose_xyzrpw` w `sheet.json` (na przykład `0, 0, 82.41, 0, 0, 0`), i wybierz je jako aktywne.
+4. Te same liczby wpisz w nakładce jako `CONTROLLER_TCP`.
+
+Nakładka odpowiada `Ready` na `SETTOOL`, `SPEED`, `ACCEL`, `SETROUNDING` i `SETFRAME`, nie przekazując ich robotowi. `MOVL` i `MOVC` przepuszcza tylko wtedy, gdy narzędzie z RoboDK zgadza się z `CONTROLLER_TCP` z dokładnością do 0,5 mm i 0,5°. W przeciwnym razie odmawia, a w pasku stanu RoboDK widać `MOVL refused`.
+
+Prędkości z `RoboDrawerSettings` nie docierają do robota. Tempo ustawia suwak prędkości na pendancie, więc pierwszy przejazd zrób na kilkunastu procentach.
+
+### Tylko ruchy złączy: `--joint-moves`
+
+Bez ustawiania TCP na pendancie rysunek jedzie samymi `MoveJ`. Program dzieli każdą kreskę na krótkie kroki, liczy dla nich kinematykę odwrotną na komputerze i wysyła do robota kąty złączy. Narzędzie na kontrolerze nie ma wtedy znaczenia, a nakładka może zostać z `CONTROLLER_TCP = None`.
+
+```bash
+uv run python -m robo_draw.main draw \
+  --svg-path examples/dudek.svg \
+  --setup sheet.json \
+  --run-on-robot \
+  --joint-moves
+```
+
+1. Program liczy kąty dla wszystkich kroków, zanim ruszy ramię. Gdy któryś punkt jest poza zasięgiem albo między dwoma krokami jakieś złącze obróciłoby się o więcej niż `JOINT_MAX_STEP_DEG`, rysowanie się nie zaczyna.
+2. Pierwszy i ostatni punkt leżą `JOINT_ENTRY_MM` nad wysokością przelotu, żeby długi ruch z pozycji domowej i do niej kończył się wysoko nad kartką.
+3. Na papierze kroki mają najwyżej `JOINT_DRAW_STEP_MM`, w powietrzu `JOINT_TRAVEL_STEP_MM`.
+
+| Ustawienie | Domyślnie |
+| --- | --- |
+| `JOINT_DRAW_STEP_MM` | 2 mm |
+| `JOINT_TRAVEL_STEP_MM` | 20 mm |
+| `JOINT_ENTRY_MM` | 50 mm |
+| `JOINT_MAX_STEP_DEG` | 15° |
+
+Wartości zmienisz w `.env`, na przykład `JOINT_DRAW_STEP_MM=1`.
+
+Sterownik Hanwha po każdym `MOVJ` czeka, aż ramię stanie, więc rysunek jest wolny. Liczbę ruchów pokaże `--dry-run --joint-moves`. Dudek przy skali 1 to około 1300 `MoveJ`. W API ten sam tryb włącza pole `joint_moves=true`.
+
 ## API
 
 Serwer przyjmuje SVG z innego komputera. Nie wczytuje `sheet.json` i nie dopasowuje skali do kartki. Układ i narzędzie muszą już stać w stacji. Skala z formularza jest używana wprost, domyślnie 1.

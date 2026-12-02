@@ -30,5 +30,14 @@ class RoboDrawerSettings(BaseSettings):
     # Refuse to lower the pen when SolveIK has no solution. Set to false to skip the check.
     CHECK_REACHABILITY: bool = True
 
+    # Joint-move mode (--joint-moves). Each MoveJ ends with the arm at rest on the Hanwha driver,
+    # so shorter steps draw straighter but slower.
+    JOINT_DRAW_STEP_MM: float = 2.0
+    JOINT_TRAVEL_STEP_MM: float = 20.0
+    # Extra height above approach_dist for the first and last waypoint, reached from and to home.
+    JOINT_ENTRY_MM: float = 50.0
+    # A larger change of any joint between two waypoints means an IK configuration flip.
+    JOINT_MAX_STEP_DEG: float = 15.0
+
     # Empty means the API does not require a token. The server still defaults to localhost.
     API_TOKEN: str = ""

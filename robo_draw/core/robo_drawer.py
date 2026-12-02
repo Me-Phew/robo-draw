@@ -7,6 +7,7 @@ from tqdm import tqdm
 
 from .draw_options import DrawOptions
 from .drawings import drawing_for
+from .joint_path import Waypoint, joint_waypoints
 from .log import get_logger
 from .planner import plan_drawing
 from .settings import RoboDrawerSettings
@@ -87,7 +88,7 @@ class RoboDrawer:
                 raise ConnectionError(f"Failed to connect to robot (status {status}): {status_msg}")
             self._logger.warning(
                 f"Driver does not support a command sent on connect (status {status}): {status_msg}. "
-                "Continuing; the tool offset is applied by RoboDK, not by the controller."
+                "Continuing. Linear moves use the TCP set on the controller; see drivers/HanwhaDriver_robodraw.py."
             )
 
         self._logger.info("Robot connected successfully.")
@@ -242,7 +243,10 @@ class RoboDrawer:
             f"Plan: {len(plan.strokes)} strokes ({counts}), {len(plan.motions)} motions."
         )
 
-        self._execute_plan(plan, draw_options, scale, margin, y_sign)
+        if draw_options.joint_moves:
+            self._execute_plan_joints(plan, draw_options, scale, margin, y_sign)
+        else:
+            self._execute_plan(plan, draw_options, scale, margin, y_sign)
 
         self._logger.info("Drawing process completed.")
 
@@ -323,30 +327,7 @@ class RoboDrawer:
 
         pen_down = False
         last_xy = None
-        fast = None
-
-        def pace(travel: bool) -> None:
-            nonlocal fast
-            if fast == travel:
-                return
-            fast = travel
-            settings = self._settings
-            if travel:
-                self._robot.setRounding(0)
-                self._robot.setSpeed(
-                    settings.TRAVEL_LINEAR_SPEED,
-                    settings.TRAVEL_JOINT_SPEED,
-                    settings.TRAVEL_LINEAR_ACCEL,
-                    settings.TRAVEL_JOINT_ACCEL,
-                )
-            else:
-                self._robot.setRounding(settings.DRAW_ROUNDING_MM)
-                self._robot.setSpeed(
-                    settings.DRAW_LINEAR_SPEED,
-                    settings.DRAW_JOINT_SPEED,
-                    settings.DRAW_LINEAR_ACCEL,
-                    settings.DRAW_JOINT_ACCEL,
-                )
+        pace = self._pacer()
 
         try:
             for motion in tqdm(plan.motions, desc="Drawing"):
@@ -396,6 +377,135 @@ class RoboDrawer:
         self._logger.info("Returning robot to home position.")
         self._go_home()
         self._logger.info("SVG drawing routine completed.")
+
+    def _pacer(self):
+        """Switch speed and rounding only when the pen goes between paper and air."""
+        fast = None
+
+        def pace(travel: bool) -> None:
+            nonlocal fast
+            if fast == travel:
+                return
+            fast = travel
+            settings = self._settings
+            if travel:
+                self._robot.setRounding(0)
+                self._robot.setSpeed(
+                    settings.TRAVEL_LINEAR_SPEED,
+                    settings.TRAVEL_JOINT_SPEED,
+                    settings.TRAVEL_LINEAR_ACCEL,
+                    settings.TRAVEL_JOINT_ACCEL,
+                )
+            else:
+                self._robot.setRounding(settings.DRAW_ROUNDING_MM)
+                self._robot.setSpeed(
+                    settings.DRAW_LINEAR_SPEED,
+                    settings.DRAW_JOINT_SPEED,
+                    settings.DRAW_LINEAR_ACCEL,
+                    settings.DRAW_JOINT_ACCEL,
+                )
+
+        return pace
+
+    def _execute_plan_joints(
+        self,
+        plan,
+        draw_options: DrawOptions,
+        scale: float,
+        margin: float = 0.0,
+        y_sign: float = 1.0,
+    ) -> None:
+        """Run the plan with MoveJ only. Every joint target is solved before the arm moves."""
+        self._robot.setPoseFrame(self._frame)
+        self._robot.setTool(self._tool)
+        orient_tool = robomath.rotx(math.pi)
+        clearance = abs(float(draw_options.approach_dist))
+        settings = self._settings
+
+        def to_mm(point: complex) -> complex:
+            return complex(margin + point.real * scale, y_sign * (margin + point.imag * scale))
+
+        waypoints = joint_waypoints(
+            plan.motions,
+            to_mm,
+            clearance,
+            settings.JOINT_ENTRY_MM,
+            settings.JOINT_DRAW_STEP_MM,
+            settings.JOINT_TRAVEL_STEP_MM,
+        )
+        targets = self._solve_waypoints(waypoints, orient_tool, list(settings.HOME_JOINTS))
+        self._logger.info(f"Joint moves: {len(targets)} MoveJ targets solved.")
+
+        self.progress_total = len(targets)
+        self.progress_done = 0
+
+        self._logger.info("Moving robot to home position.")
+        self._go_home()
+
+        pace = self._pacer()
+        last: Waypoint | None = None
+        try:
+            for waypoint, joints in tqdm(list(zip(waypoints, targets)), desc="Drawing"):
+                if self._cancel.is_set():
+                    raise DrawingCancelled()
+                if waypoint.pen_down:
+                    pace(False)
+                    self._robot.MoveJ(joints, blocking=False)
+                    self._paint(self._waypoint_pose(waypoint, orient_tool), draw_options)
+                else:
+                    self._robot.WaitMove()
+                    pace(True)
+                    self._robot.MoveJ(joints, blocking=True)
+                last = waypoint
+                self.progress_done += 1
+        except (KeyboardInterrupt, DrawingCancelled):
+            self._logger.warning("Drawing stopped.")
+            self.request_stop()
+            if last is not None and last.pen_down:
+                try:
+                    lifted = Waypoint(last.x, last.y, clearance)
+                    current = self._robot.Joints().list()
+                    self._robot.MoveJ(self._solve_waypoints([lifted], orient_tool, current)[0])
+                except Exception:
+                    self._logger.exception("Failed to lift the pen after stop")
+            raise
+
+        self._robot.WaitMove()
+
+        self._logger.info("Returning robot to home position.")
+        self._go_home()
+        self._logger.info("Joint-move drawing routine completed.")
+
+    def _solve_waypoints(self, waypoints: list[Waypoint], orient_tool, seed: list[float]) -> list[list[float]]:
+        """IK for every waypoint, each seeded with the previous solution. Rejects flips before any move."""
+        tool = self._robot.PoseTool()
+        reference = self._robot.PoseFrame()
+        previous = [float(value) for value in seed]
+        dof = len(previous)
+        limit = self._settings.JOINT_MAX_STEP_DEG
+        targets: list[list[float]] = []
+        for waypoint in waypoints:
+            pose = self._waypoint_pose(waypoint, orient_tool)
+            solution = self._robot.SolveIK(pose, joints_approx=previous, tool=tool, reference=reference)
+            joints = solution.list() if hasattr(solution, "list") else list(solution)
+            joints = [float(value) for value in joints[:dof]]
+            where = f"({waypoint.x:.1f}, {waypoint.y:.1f}) at z={waypoint.z:.1f} mm"
+            if len(joints) < dof:
+                raise RuntimeError(f"No IK solution for {where}. The pen was not lowered.")
+            if targets:
+                jump = max(abs(a - b) for a, b in zip(joints, previous))
+                if jump > limit:
+                    raise RuntimeError(
+                        f"Joint jump of {jump:.1f} deg before {where}, above JOINT_MAX_STEP_DEG={limit}. "
+                        "The arm would change configuration. The pen was not lowered."
+                    )
+            targets.append(joints)
+            previous = joints
+        return targets
+
+    @staticmethod
+    def _waypoint_pose(waypoint: Waypoint, orient_tool):
+        return robomath.transl(waypoint.x, waypoint.y, waypoint.z) * orient_tool
 
     def _assert_reachable(self, plan, scale: float, margin: float, y_sign: float, orient_tool, clearance: float) -> None:
         """Reject the plan before the pen touches the paper when a pose has no IK solution.

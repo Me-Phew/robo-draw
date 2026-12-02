@@ -146,6 +146,7 @@ def _build_options(
     scale: float | None,
     resolution: float,
     join_mm: float,
+    joint_moves: bool,
     sheet_width: float | None,
     sheet_height: float | None,
     sheet_y_sign: float,
@@ -163,6 +164,7 @@ def _build_options(
             scale=stored_scale,
             resolution=resolution,
             join_mm=join_mm,
+            joint_moves=joint_moves,
             sheet_width_mm=sheet_width,
             sheet_height_mm=sheet_height,
             sheet_y_sign=sheet_y_sign,
@@ -289,6 +291,7 @@ def _prepare_draw(
     scale: float | None,
     resolution: float,
     join_mm: float,
+    joint_moves: bool,
 ) -> tuple[Path, DrawOptions, str]:
     global _status, _status_message, _current_file
 
@@ -328,6 +331,7 @@ def _prepare_draw(
                 scale,
                 resolution,
                 join_mm,
+                joint_moves,
                 sheet_width,
                 sheet_height,
                 sheet_y_sign,
@@ -356,6 +360,7 @@ def draw_svg(
     scale: float | None = Form(default=None),
     resolution: float = Form(default=1.0),
     join_mm: float = Form(default=0.4),
+    joint_moves: bool = Form(default=False),
     _: None = Depends(_require_token),
 ):
     """
@@ -375,6 +380,7 @@ def draw_svg(
         scale,
         resolution,
         join_mm,
+        joint_moves,
     )
     background_tasks.add_task(_draw_task, temp_path, options, display_name)
     return DrawResponse(
@@ -396,6 +402,7 @@ def draw_svg_sync(
     scale: float | None = Form(default=None),
     resolution: float = Form(default=1.0),
     join_mm: float = Form(default=0.4),
+    joint_moves: bool = Form(default=False),
     _: None = Depends(_require_token),
 ):
     """
@@ -417,6 +424,7 @@ def draw_svg_sync(
         scale,
         resolution,
         join_mm,
+        joint_moves,
     )
     # The lock is released so /status and /stop stay responsive while the arm moves.
     try:
